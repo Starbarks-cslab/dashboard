@@ -15,7 +15,10 @@ import TabPanels from 'primevue/tabpanels'
 import Tabs from 'primevue/tabs'
 import Tag from 'primevue/tag'
 import { ApiError, authenticateAdmin, devicePath, moduleThresholdPath, request } from './api'
+import { eventCounts, eventTraffic } from './statistics'
 import { topics } from './topics'
+import { deviceActivity, eventPresentation } from './activity'
+import { deviceCapsules, moduleCapsules } from './stock'
 
 const cardInput = ref('')
 const card = ref('')
@@ -25,6 +28,9 @@ const tab = ref('administrative')
 const users = ref([])
 const devices = ref([])
 const snapshots = ref([])
+const stockSnapshots = computed(() => snapshots.value.map(snapshot => ({
+  ...snapshot, stock: deviceCapsules(snapshot.modules)
+})))
 const loaded = ref(false)
 const error = ref('')
 const mqttError = ref('')
@@ -58,6 +64,32 @@ const thresholdModule = ref('')
 const thresholdLoading = ref(false)
 const thresholdForm = reactive({ lowStockThreshold: 0, sensorTolerance: 0, verificationIntervalSeconds: 1 })
 const selectedSnapshot = computed(() => snapshots.value.find(snapshot => snapshot.device.deviceId === thresholdDevice.value))
+const detailDevice = ref('')
+const detailTab = ref('overview')
+const detailEvents = ref([])
+const warningHistory = ref([])
+const detailLoading = ref(false)
+const detailLoaded = ref(false)
+const detailError = ref('')
+const detailSnapshot = computed(() => stockSnapshots.value.find(snapshot => snapshot.device.deviceId === detailDevice.value))
+const eventFilter = ref('all')
+const activity = computed(() => deviceActivity(detailEvents.value, warningHistory.value))
+const eventFilters = computed(() => [
+  { value: 'all', label: 'All', count: activity.value.length },
+  { value: 'success', label: 'Success', count: activity.value.filter(entry => entry.severity === 'success').length },
+  { value: 'error', label: 'Errors', count: activity.value.filter(entry => entry.severity === 'error').length },
+  { value: 'warn', label: 'Warnings', count: activity.value.filter(entry => entry.severity === 'warn').length }
+])
+const filteredActivity = computed(() => activity.value.filter(entry => eventFilter.value === 'all' || entry.severity === eventFilter.value))
+const sortedWarningHistory = computed(() => [...warningHistory.value].sort((a, b) =>
+  Date.parse(b.timestamp) - Date.parse(a.timestamp) || b.id - a.id))
+const detailEventCounts = computed(() => eventCounts(detailEvents.value))
+const trafficInterval = ref('minute')
+const trafficIntervals = [
+  { value: 'minute', label: 'Minute' }, { value: 'hour', label: 'Hour' }, { value: 'day', label: 'Day' }
+]
+const traffic = computed(() => eventTraffic(detailEvents.value, new Date(now.value), trafficInterval.value))
+const trafficPeak = computed(() => Math.max(...traffic.value.map(day => day.count)))
 let client
 let clock
 let refreshing = false
@@ -66,6 +98,72 @@ let generation = 0
 let thresholdRequest = 0
 let userFormVersion = 0
 let budgetVersion = 0
+let detailRequest = 0
+
+function warningCount(snapshot, status = 'ACTIVE') {
+  return snapshot.warnings.filter(warning => warning.status === status).length
+}
+
+function closeDetails() {
+  detailRequest++
+  detailDevice.value = ''
+  detailEvents.value = []
+  warningHistory.value = []
+  detailLoading.value = false
+  detailLoaded.value = false
+  detailError.value = ''
+  eventFilter.value = 'all'
+  trafficInterval.value = 'minute'
+}
+
+function trafficLabel(timestamp) {
+  return trafficInterval.value === 'day' ? timestamp.slice(0, 10) : timestamp.slice(0, 16).replace('T', ' ')
+}
+
+function displayTime(timestamp) {
+  if (!timestamp) return 'Never observed'
+  const date = new Date(timestamp)
+  return Number.isNaN(date.getTime()) ? timestamp || 'Never observed' : date.toLocaleString()
+}
+
+function moduleSeverity(module) {
+  if (module.fault && module.fault !== 'none') return 'danger'
+  if (module.stockState === 'unknown' || module.state === 'unknown') return 'secondary'
+  return module.stockState === 'confirmed' ? 'success' : 'warn'
+}
+
+function openDetails(deviceId, initialTab = 'overview') {
+  closeDetails()
+  detailDevice.value = deviceId
+  detailTab.value = initialTab
+  void loadDeviceHistory(deviceId)
+}
+
+async function loadDeviceHistory(deviceId) {
+  const activeGeneration = generation
+  const currentRequest = ++detailRequest
+  detailLoading.value = true
+  detailError.value = ''
+  try {
+    const [events, warnings] = await Promise.all([
+      request(card.value, `${devicePath(deviceId)}/events`),
+      request(card.value, `${devicePath(deviceId)}/warning-history`)
+    ])
+    if (activeGeneration !== generation || currentRequest !== detailRequest) return
+    detailEvents.value = events.items
+    warningHistory.value = warnings.items
+    detailLoaded.value = true
+  } catch (reason) {
+    if (activeGeneration !== generation || currentRequest !== detailRequest) return
+    if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
+      handleError(reason, activeGeneration)
+    } else {
+      detailError.value = `History could not be loaded: ${reason.message}`
+    }
+  } finally {
+    if (currentRequest === detailRequest) detailLoading.value = false
+  }
+}
 
 function handleError(reason, activeGeneration) {
   if (activeGeneration !== generation) return
@@ -103,6 +201,7 @@ async function refresh() {
     snapshots.value = nextSnapshots
     loaded.value = true
     error.value = ''
+    if (detailDevice.value) void loadDeviceHistory(detailDevice.value)
   } catch (reason) {
     if (activeGeneration === generation) {
       handleError(reason, activeGeneration)
@@ -166,6 +265,7 @@ function logout(message = '') {
   resetUser()
   resetDevice()
   closeBudget()
+  closeDetails()
   thresholdDevice.value = ''
   thresholdModule.value = ''
   thresholdLoading.value = false
@@ -395,25 +495,25 @@ onUnmounted(() => {
       <div class="overview-grid" aria-label="Overview">
         <Card class="metric-card">
           <template #content>
-            <div class="metric-top">Devices</div>
+            <div class="metric-top"><span>Devices</span><span class="metric-icon" aria-hidden="true"><i class="pi pi-server"></i></span></div>
             <strong>{{ loaded ? devices.length : '—' }}</strong>
           </template>
         </Card>
         <Card class="metric-card">
           <template #content>
-            <div class="metric-top">Active warnings</div>
+            <div class="metric-top"><span>Active warnings</span><span class="metric-icon" aria-hidden="true"><i class="pi pi-exclamation-triangle"></i></span></div>
             <strong>{{ loaded ? activeWarnings : '—' }}</strong>
           </template>
         </Card>
         <Card class="metric-card">
           <template #content>
-            <div class="metric-top">Users</div>
+            <div class="metric-top"><span>Users</span><span class="metric-icon" aria-hidden="true"><i class="pi pi-users"></i></span></div>
             <strong>{{ loaded ? users.length : '—' }}</strong>
           </template>
         </Card>
         <Card class="metric-card">
           <template #content>
-            <div class="metric-top">Database</div>
+            <div class="metric-top"><span>Database</span><span class="metric-icon" aria-hidden="true"><i class="pi pi-database"></i></span></div>
             <strong class="metric-word">{{ heartbeatStale ? 'Unknown' : heartbeat?.database === 'up' ? 'Healthy' : 'Down' }}</strong>
           </template>
         </Card>
@@ -469,7 +569,7 @@ onUnmounted(() => {
 
           <TabPanel value="realtime">
             <div class="section-heading">
-              <div><h2>Device activity</h2><p>Current status, inventory and warnings.</p></div>
+              <div><h2>Device activity</h2><p>Current status and device details.</p></div>
               <Tag :severity="heartbeatStale ? 'warn' : 'success'" :value="heartbeatStale ? 'Data may be stale' : 'Live updates on'" :icon="heartbeatStale ? 'pi pi-exclamation-triangle' : 'pi pi-circle-fill'" rounded />
             </div>
             <Card class="health-card">
@@ -486,25 +586,28 @@ onUnmounted(() => {
             </Card>
             <Message v-if="loaded && !snapshots.length" severity="info" :closable="false">No device snapshots available.</Message>
             <div class="device-grid">
-              <Card v-for="snapshot in snapshots" :key="snapshot.device.deviceId" class="content-card device-card">
+              <Card v-for="snapshot in stockSnapshots" :key="snapshot.device.deviceId" class="content-card device-card">
                 <template #content>
                   <div class="card-heading">
-                    <div class="device-heading"><span class="avatar device-avatar"><i class="pi pi-server"></i></span><div><h3>{{ snapshot.device.name }}</h3><p>{{ snapshot.device.deviceId }}</p></div></div>
+                    <div class="device-heading"><span class="avatar device-avatar"><i class="pi pi-server"></i></span><div><h3><button class="device-link" type="button" @click="openDetails(snapshot.device.deviceId)">{{ snapshot.device.name }}</button></h3><p>{{ snapshot.device.deviceId }}</p></div></div>
                     <Tag :value="snapshot.device.connection" :severity="!deviceStale(snapshot.device) && snapshot.device.connection === 'primary' ? 'success' : 'warn'" rounded />
                   </div>
                   <Message v-if="deviceStale(snapshot.device)" severity="warn" :closable="false">Device status is unknown or stale.</Message>
-                  <div class="device-meta"><span>Service <strong>{{ snapshot.device.serviceState }}</strong></span><span>Fault <strong>{{ snapshot.device.fault || 'none' }}</strong></span><span>Last status <strong>{{ snapshot.device.lastStatus || 'never' }}</strong></span></div>
-                  <div class="list-heading">MODULES <span>{{ snapshot.modules.length }}</span></div>
-                  <p v-if="!snapshot.modules.length" class="empty-text">No modules registered.</p>
-                  <div v-for="module in snapshot.modules" :key="module.moduleId" class="module-row">
-                    <div><strong>{{ module.moduleId }}</strong><p>{{ module.flavorId }} · {{ module.state }} · Stock: {{ module.stockState }}</p><p>Observed: {{ module.weightObservedAt || 'never' }} · Fault: {{ module.fault || 'none' }}</p></div>
-                    <span class="weight">{{ module.weightGrams ?? '—' }} <small>g</small></span>
+                  <div class="device-stock">
+                    <i class="pi pi-box" aria-hidden="true"></i>
+                    <div><span><strong>{{ snapshot.stock.count ?? 'Unknown' }}</strong> capsules remaining</span>
+                      <small v-if="snapshot.stock.unknownModules">{{ snapshot.stock.unknownModules }}/{{ snapshot.modules.length }} modules unknown<template v-if="snapshot.stock.count != null"> · Partial total</template></small>
+                    </div>
                   </div>
-                  <div class="list-heading">WARNINGS <span>{{ snapshot.warnings.length }}</span></div>
-                  <p v-if="!snapshot.warnings.length" class="empty-text"><i class="pi pi-check-circle"></i> No warnings.</p>
-                  <Message v-for="(warning, index) in snapshot.warnings" :key="index" :severity="warning.status === 'ACTIVE' ? 'warn' : 'secondary'" :closable="false" class="device-warning">
-                    <strong>{{ warning.status }} · {{ warning.type }}</strong><br>{{ warning.message }}
-                  </Message>
+                  <div class="device-meta"><span>Service <strong>{{ snapshot.device.serviceState }}</strong></span><span>Fault <strong>{{ snapshot.device.fault || 'none' }}</strong></span><span>Last status <strong>{{ snapshot.device.lastStatus || 'never' }}</strong></span></div>
+                  <div class="device-actions">
+                    <span>{{ snapshot.modules.length }} modules</span>
+                    <Button type="button" text size="small" :severity="warningCount(snapshot) ? 'warn' : 'secondary'"
+                      :label="`${warningCount(snapshot)} active warnings`" :aria-label="`View warnings for ${snapshot.device.name}`"
+                      @click="openDetails(snapshot.device.deviceId, 'warnings')" />
+                    <Button type="button" text size="small" label="Details" :aria-label="`View details for ${snapshot.device.name}`"
+                      @click="openDetails(snapshot.device.deviceId)" />
+                  </div>
                 </template>
               </Card>
             </div>
@@ -512,6 +615,134 @@ onUnmounted(() => {
         </TabPanels>
       </Tabs>
     </main>
+
+    <Dialog :visible="!!detailDevice" modal :draggable="false" class="detail-dialog"
+      :header="detailSnapshot ? detailSnapshot.device.name : 'Device details'"
+      @update:visible="visible => { if (!visible) closeDetails() }">
+      <Message v-if="detailError" severity="error" :closable="false" role="alert" class="feedback">{{ detailError }}</Message>
+      <p v-if="detailLoading" class="dialog-note" role="status">Loading device history...</p>
+      <p v-if="!detailSnapshot" class="dialog-note">Device data is unavailable. Refresh and try again.</p>
+      <Tabs v-else v-model:value="detailTab">
+        <TabList aria-label="Device details">
+          <Tab value="overview">Overview</Tab>
+          <Tab value="warnings">Warnings ({{ warningCount(detailSnapshot) }})</Tab>
+          <Tab value="events">Events</Tab>
+          <Tab value="statistics">Statistics</Tab>
+        </TabList>
+        <TabPanels>
+          <TabPanel value="overview">
+            <div class="device-summary">
+              <span class="section-icon" aria-hidden="true"><i class="pi pi-server"></i></span>
+              <div class="item-copy"><strong>{{ detailSnapshot.device.deviceId }}</strong><p :title="detailSnapshot.device.lastStatus">Last report: {{ displayTime(detailSnapshot.device.lastStatus) }}</p></div>
+              <Tag :value="detailSnapshot.device.serviceState" severity="secondary" />
+              <Tag :value="deviceStale(detailSnapshot.device) ? 'Stale data' : detailSnapshot.device.connection" :severity="!deviceStale(detailSnapshot.device) && detailSnapshot.device.connection === 'primary' ? 'success' : 'warn'" />
+            </div>
+            <p v-if="deviceStale(detailSnapshot.device)" class="status-notice"><i class="pi pi-exclamation-triangle" aria-hidden="true"></i> Status is unknown or stale. Readings below are last-known values, not live measurements.</p>
+            <p v-if="detailSnapshot.device.fault && detailSnapshot.device.fault !== 'none'" class="status-notice fault-notice"><i class="pi pi-times-circle" aria-hidden="true"></i> Device fault: {{ detailSnapshot.device.fault }}</p>
+            <h4 class="detail-heading">Modules ({{ detailSnapshot.modules.length }})</h4>
+            <p v-if="!detailSnapshot.modules.length" class="empty-text">No modules registered.</p>
+            <div class="module-deck">
+              <article v-for="(module, index) in detailSnapshot.modules" :key="module.moduleId" class="module-visual">
+                <div class="module-bay" aria-hidden="true"><span>{{ String(index + 1).padStart(2, '0') }}</span><i class="pi pi-box"></i></div>
+                <div class="module-copy">
+                  <div class="module-title"><h3>{{ module.flavorId || 'Unassigned flavor' }}</h3><Tag :value="`Stock ${module.stockState}`" :severity="moduleSeverity(module)" /></div>
+                  <p class="module-id">{{ module.moduleId }}</p>
+                  <div class="module-reading">
+                    <strong>{{ Number.isFinite(module.weightGrams) ? module.weightGrams.toFixed(1) : 'Unknown' }}<small v-if="Number.isFinite(module.weightGrams)">g</small></strong>
+                    <span>{{ moduleCapsules(module) ?? 'Unknown' }} capsules</span>
+                  </div>
+
+                  <div class="module-state"><span>State <strong>{{ module.state }}</strong></span><span>Fault <strong>{{ module.fault || 'none' }}</strong></span></div>
+                  <p class="module-observed" :title="module.weightObservedAt">Weight observed: {{ displayTime(module.weightObservedAt) }}</p>
+                </div>
+                <div class="module-configuration">
+                  <h4>Settings &amp; observations</h4>
+                  <div class="detail-grid">
+                    <div><span>Last status</span><strong>{{ displayTime(module.lastStatus) }}</strong></div>
+                    <div><span>Unit weight</span><strong>{{ module.unitWeight }} g</strong></div>
+                    <div><span>Low-stock threshold</span><strong>{{ module.lowStockThreshold }} capsules</strong></div>
+                    <div><span>Sensor tolerance</span><strong>{{ module.sensorTolerance }} g</strong></div>
+                    <div><span>Verification interval</span><strong>{{ module.verificationIntervalSeconds }} s</strong></div>
+                    <div><span>Retry limit</span><strong>{{ module.retryLimit }}</strong></div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </TabPanel>
+          <TabPanel value="warnings">
+            <h4 class="detail-heading">Current warning records <span class="heading-count">{{ detailSnapshot.warnings.length }}</span></h4>
+            <p v-if="!detailSnapshot.warnings.length" class="empty-text">No warning records.</p>
+            <div v-for="(warning, index) in detailSnapshot.warnings" :key="index" class="warning-record">
+              <i :class="warning.status === 'ACTIVE' ? 'pi pi-exclamation-triangle' : 'pi pi-check-circle'" aria-hidden="true"></i>
+              <div class="item-copy"><strong>{{ warning.type }}</strong><p>{{ warning.message }}</p><p>{{ warning.moduleId || 'Device' }}</p></div>
+              <Tag :value="warning.status" :severity="warning.status === 'ACTIVE' ? 'warn' : 'secondary'" />
+            </div>
+            <h4 class="detail-heading">Warning history</h4>
+            <p class="dialog-note">Only transitions recorded since this feature was installed are available; earlier transitions cannot be reconstructed.</p>
+            <p v-if="detailLoaded && !warningHistory.length" class="empty-text">No recorded transitions.</p>
+            <div v-for="entry in sortedWarningHistory" :key="entry.id" class="warning-record">
+              <i :class="entry.status.toUpperCase() === 'ACTIVE' ? 'pi pi-exclamation-triangle' : 'pi pi-check-circle'" aria-hidden="true"></i>
+              <div class="item-copy"><strong>{{ entry.type }}</strong><p>{{ entry.message }}</p>
+                <p>{{ entry.moduleId || 'Device' }} · <time :datetime="entry.timestamp" :title="entry.timestamp">{{ displayTime(entry.timestamp) }}</time></p></div>
+              <Tag :value="entry.status.toUpperCase()" :severity="entry.status.toUpperCase() === 'ACTIVE' ? 'warn' : 'secondary'" />
+            </div>
+          </TabPanel>
+          <TabPanel value="events" class="events-panel">
+            <div class="activity-toolbar">
+              <div><h4>Event history</h4><p class="dialog-note">Operations and recorded warning transitions · newest first</p></div>
+              <div class="event-filters" role="group" aria-label="Filter events">
+                <Button v-for="filter in eventFilters" :key="filter.value" :label="`${filter.label} (${filter.count})`"
+                  size="small" :outlined="eventFilter !== filter.value" severity="secondary"
+                  :aria-pressed="eventFilter === filter.value" @click="eventFilter = filter.value" />
+              </div>
+            </div>
+            <div class="activity-list" tabindex="0" role="region" aria-label="Event history">
+              <p v-if="detailLoaded && !filteredActivity.length" class="empty-text">{{ activity.length ? 'No events match this filter.' : 'No recorded events or warning transitions.' }}</p>
+              <article v-for="event in filteredActivity" :key="event.key" class="activity-entry" :class="`activity-${event.severity}`">
+                <span class="activity-icon" aria-hidden="true"><i :class="event.icon"></i></span>
+                <div class="activity-copy">
+                  <div class="activity-heading"><strong>{{ event.label }}</strong><Tag :value="event.severity === 'warn' ? 'Warning' : event.severity === 'error' ? 'Error' : event.severity === 'success' ? 'Success' : 'Info'" :severity="event.severity === 'error' ? 'danger' : event.severity" /></div>
+                  <p class="activity-meta"><span>{{ event.source }}</span><time :datetime="event.timestamp" :title="event.timestamp">{{ displayTime(event.timestamp) }}</time><span>{{ event.moduleId || 'Device' }}</span><span v-if="event.flavorId">{{ event.flavorId }}</span></p>
+                  <p v-if="event.message">{{ event.message }}</p>
+                  <p v-if="event.fault && event.fault !== 'none'" class="event-fault">Fault: {{ event.fault }}</p>
+                  <details v-if="event.eventId" class="event-metadata"><summary>Event details</summary>
+                    <p>Quantity: {{ event.quantity }}<template v-if="event.userId"> · User: {{ event.userId }}</template></p>
+                    <p>Event ID: {{ event.eventId }}</p>
+                  </details>
+                </div>
+              </article>
+            </div>
+          </TabPanel>
+          <TabPanel value="statistics">
+            <div class="detail-grid">
+              <div><span>Active warnings</span><strong>{{ warningCount(detailSnapshot) }}</strong></div>
+              <div><span>Resolved warning records</span><strong>{{ warningCount(detailSnapshot, 'RESOLVED') }}</strong></div>
+              <div v-if="detailLoaded"><span>Recorded events</span><strong>{{ detailEvents.length }}</strong></div>
+            </div>
+            <template v-if="detailLoaded">
+              <h4 class="detail-heading">Events by type · all time</h4>
+              <p v-if="!detailEventCounts.length" class="empty-text">No recorded events.</p>
+              <div v-for="[kind, count] in detailEventCounts" :key="kind" class="stat-row"><span><i :class="eventPresentation(kind).icon" aria-hidden="true"></i> {{ eventPresentation(kind).label }}</span><strong>{{ count }}</strong></div>
+              <div class="traffic-heading">
+                <h4>Event traffic</h4>
+                <div class="event-filters" role="group" aria-label="Traffic interval">
+                  <Button v-for="interval in trafficIntervals" :key="interval.value" :label="interval.label" size="small"
+                    severity="secondary" :outlined="trafficInterval !== interval.value" :aria-pressed="trafficInterval === interval.value"
+                    @click="trafficInterval = interval.value" />
+                </div>
+              </div>
+              <p class="dialog-note">Last 30 UTC {{ trafficInterval }}s · one {{ trafficInterval }} per bar · peak: {{ trafficPeak }} events.</p>
+              <div class="traffic-chart" role="img" :aria-label="`Event counts per ${trafficInterval} from ${trafficLabel(traffic[0].timestamp)} to ${trafficLabel(traffic[traffic.length - 1].timestamp)} (UTC); peak: ${trafficPeak} events`">
+                <div v-for="bucket in traffic" :key="bucket.timestamp" class="traffic-column" :title="`${trafficLabel(bucket.timestamp)} UTC: ${bucket.count} events per ${trafficInterval}`">
+                  <div class="traffic-bar" :style="{ height: `${bucket.count / Math.max(1, trafficPeak) * 100}%` }"></div>
+                </div>
+              </div>
+              <div class="traffic-labels"><span>{{ trafficLabel(traffic[0].timestamp) }}</span><span>{{ trafficLabel(traffic[traffic.length - 1].timestamp) }}</span></div>
+            </template>
+          </TabPanel>
+        </TabPanels>
+      </Tabs>
+    </Dialog>
 
     <Dialog v-model:visible="showUserForm" modal :draggable="false" class="edit-dialog"
       :header="userForm.id ? 'Edit user' : 'Add user'" @hide="resetUser">

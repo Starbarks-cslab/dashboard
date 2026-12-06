@@ -22,6 +22,29 @@ seconds. Module settings are saved separately from device details. Create a
 device before configuring its modules. Sign-out clears the identifier and
 dashboard data from memory.
 
+In Real time, select a device or its active-warning count to open its details.
+The fixed-size, viewport-responsive dialog uses scrollable panels. Its overview
+shows modules with cube icons, measured weights and stock states, with settings
+and observation details always visible. Stale readings are marked as last-known
+values. Module readings show weight to one decimal place alongside the estimated
+capsules remaining. Device cards show compact inline totals. Device cards and
+module details estimate capsules using
+the server's conservative low-stock calculation:
+`floor(max(0, weightGrams - sensorTolerance) / unitWeight)`.
+Device totals sum module estimates; missing or invalid readings are shown as
+unknown, and incomplete device totals are explicitly marked as partial.
+Compact warning rows separate current records from recorded transitions.
+Event history combines operations and warning transitions, with success, error
+and warning filters; successful operations and resolved warnings are green,
+failed operations and raised faults are red, and active warnings are amber.
+Unknown event kinds remain informational. Event counts cover stored operations.
+The traffic chart defaults to minute buckets, with Minute, Hour and Day controls.
+Each view shows 30 UTC-aligned buckets ending in the current minute, hour or day.
+Warning counts describe current warning records,
+not the number of past transitions. Transition recording starts when the updated
+server initializes the database; earlier transitions cannot be reconstructed.
+Device status observations themselves are not stored as event history.
+
 `VITE_API_TARGET` controls Vite's `/api` development proxy. `VITE_MQTT_URL` is
 the browser-accessible WebSocket URL. The heartbeat stale threshold should be
 greater than the server's MQTT heartbeat interval. Device status is marked
