@@ -24,8 +24,11 @@ export async function request(card, path, { method = 'GET', body } = {}) {
 }
 
 export const devicePath = id => `/devices/${encodeURIComponent(id)}`
+export const flavorPath = id => `/flavors/${encodeURIComponent(id)}`
+export const modulePath = (deviceId, moduleId) =>
+  `${devicePath(deviceId)}/modules/${encodeURIComponent(moduleId)}`
 export const moduleThresholdPath = (deviceId, moduleId) =>
-  `${devicePath(deviceId)}/modules/${encodeURIComponent(moduleId)}/thresholds`
+  `${modulePath(deviceId, moduleId)}/thresholds`
 
 export async function authenticateAdmin(card) {
   await request(card, '/users')

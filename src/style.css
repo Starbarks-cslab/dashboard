@@ -66,6 +66,7 @@ h1 { color: #23382d; font-size: 1.8rem; }
 .field { display: grid; gap: .35rem; min-width: 0; }
 .field label { color: #53665a; font-size: .78rem; font-weight: 600; }
 .field .p-inputtext { width: 100%; min-width: 0; font-size: .85rem; }
+.field select { width: 100%; min-width: 0; padding: .55rem; border: 1px solid #cbd5ce; border-radius: 6px; background: white; color: #23382d; font-size: .85rem; }
 .checkboxes { flex-wrap: wrap; gap: 1.25rem; margin-top: .85rem; }
 .check { gap: .45rem; font-size: .8rem; }
 .actions { gap: .25rem; margin-top: .9rem; }

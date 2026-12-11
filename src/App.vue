@@ -14,7 +14,7 @@ import TabPanel from 'primevue/tabpanel'
 import TabPanels from 'primevue/tabpanels'
 import Tabs from 'primevue/tabs'
 import Tag from 'primevue/tag'
-import { ApiError, authenticateAdmin, devicePath, moduleThresholdPath, request } from './api'
+import { ApiError, authenticateAdmin, devicePath, flavorPath, modulePath, moduleThresholdPath, request } from './api'
 import { eventCounts, eventTraffic } from './statistics'
 import { topics } from './topics'
 import { deviceActivity, eventPresentation } from './activity'
@@ -27,6 +27,7 @@ const loggingIn = ref(false)
 const tab = ref('administrative')
 const users = ref([])
 const devices = ref([])
+const flavors = ref([])
 const snapshots = ref([])
 const stockSnapshots = computed(() => snapshots.value.map(snapshot => ({
   ...snapshot, stock: deviceCapsules(snapshot.modules)
@@ -53,9 +54,16 @@ function deviceStale(device) {
   return !Number.isFinite(timestamp) || now.value - timestamp > deviceStaleMs
 }
 const userForm = reactive({ id: '', name: '', cardIdentifier: '', isAdmin: false, isActive: true })
-const deviceForm = reactive({ id: '', deviceId: '', name: '' })
+const deviceForm = reactive({ id: '', deviceId: '', name: '', deviceKey: '' })
 const showUserForm = ref(false)
 const showDeviceForm = ref(false)
+const showFlavorForm = ref(false)
+const flavorForm = reactive({ id: '', flavorId: '', name: '', isActive: true })
+const moduleForm = reactive({ moduleId: '', flavorId: '', unitWeight: 10, lowStockThreshold: 5,
+  sensorTolerance: 0.5, verificationIntervalSeconds: 60, retryLimit: 2 })
+const moduleEditor = ref('')
+const assignmentModule = ref('')
+const assignmentFlavor = ref('')
 const deviceTab = ref('details')
 const budgetUser = ref('')
 const budget = ref(0)
@@ -99,6 +107,7 @@ let thresholdRequest = 0
 let userFormVersion = 0
 let budgetVersion = 0
 let detailRequest = 0
+let flavorFormVersion = 0
 
 function warningCount(snapshot, status = 'ACTIVE') {
   return snapshot.warnings.filter(warning => warning.status === status).length
@@ -170,7 +179,14 @@ function handleError(reason, activeGeneration) {
   if (reason instanceof ApiError && (reason.status === 401 || reason.status === 403)) {
     logout('Your administrator access is no longer valid. Sign in again.')
   } else {
-    error.value = reason.message
+    const message = reason.message
+    if (message.includes('flavor_has_stock_or_uncertain_inventory')) {
+      error.value = 'A flavor cannot be deactivated while a module has stock or uncertain inventory.'
+    } else if (message.includes('flavor_not_active')) {
+      error.value = 'Select an existing active flavor.'
+    } else {
+      error.value = message
+    }
   }
 }
 
@@ -184,8 +200,8 @@ async function refresh() {
   const activeGeneration = generation
   const credential = card.value
   try {
-    const [userData, deviceData] = await Promise.all([
-      request(credential, '/users'), request(credential, '/devices')
+    const [userData, deviceData, flavorData] = await Promise.all([
+      request(credential, '/users'), request(credential, '/devices'), request(credential, '/flavors')
     ])
     const nextSnapshots = await Promise.all(deviceData.items.map(async device => {
       const id = encodeURIComponent(device.deviceId)
@@ -198,6 +214,7 @@ async function refresh() {
     if (activeGeneration !== generation) return
     users.value = userData.items
     devices.value = deviceData.items
+    flavors.value = flavorData.items
     snapshots.value = nextSnapshots
     loaded.value = true
     error.value = ''
@@ -251,6 +268,7 @@ function logout(message = '') {
   cardInput.value = ''
   users.value = []
   devices.value = []
+  flavors.value = []
   snapshots.value = []
   loaded.value = false
   error.value = ''
@@ -264,6 +282,7 @@ function logout(message = '') {
   tab.value = 'administrative'
   resetUser()
   resetDevice()
+  resetFlavor()
   closeBudget()
   closeDetails()
   thresholdDevice.value = ''
@@ -333,25 +352,81 @@ async function saveBudget() {
   if (saved && activeVersion === budgetVersion) closeBudget()
 }
 function resetDevice() {
-  Object.assign(deviceForm, { id: '', deviceId: '', name: '' })
+  Object.assign(deviceForm, { id: '', deviceId: '', name: '', deviceKey: '' })
   showDeviceForm.value = false
   deviceTab.value = 'details'
   thresholdRequest++
   thresholdDevice.value = ''
   thresholdModule.value = ''
   thresholdLoading.value = false
+  moduleEditor.value = ''
+}
+function resetFlavor() {
+  flavorFormVersion++
+  Object.assign(flavorForm, { id: '', flavorId: '', name: '', isActive: true })
+  showFlavorForm.value = false
+}
+function editFlavor(flavor) {
+  resetFlavor()
+  error.value = ''
+  Object.assign(flavorForm, { id: flavor.flavorId, ...flavor })
+  showFlavorForm.value = true
+}
+async function saveFlavor() {
+  const version = flavorFormVersion
+  const body = flavorForm.id
+    ? { name: flavorForm.name, isActive: flavorForm.isActive }
+    : { flavorId: flavorForm.flavorId, name: flavorForm.name }
+  const saved = await action(() => request(card.value, flavorForm.id ? flavorPath(flavorForm.id) : '/flavors',
+    { method: flavorForm.id ? 'PUT' : 'POST', body }))
+  if (saved && version === flavorFormVersion) resetFlavor()
+}
+function addModule() {
+  thresholdRequest++
+  thresholdModule.value = ''
+  thresholdLoading.value = false
+  Object.assign(moduleForm, { moduleId: '', flavorId: '', unitWeight: 10, lowStockThreshold: 5,
+    sensorTolerance: 0.5, verificationIntervalSeconds: 60, retryLimit: 2 })
+  moduleEditor.value = 'create'
+  error.value = ''
+}
+function assignFlavor(module) {
+  thresholdRequest++
+  thresholdModule.value = ''
+  thresholdLoading.value = false
+  moduleEditor.value = 'assign'
+  assignmentModule.value = module.moduleId
+  assignmentFlavor.value = module.flavorId
+  error.value = ''
+}
+async function saveModule() {
+  const deviceId = thresholdDevice.value
+  const version = thresholdRequest
+  const body = { ...moduleForm }
+  const saved = await action(() => request(card.value, `${devicePath(deviceId)}/modules`, { method: 'POST', body }))
+  if (saved && version === thresholdRequest) moduleEditor.value = ''
+}
+async function saveAssignment() {
+  const deviceId = thresholdDevice.value
+  const moduleId = assignmentModule.value
+  const version = thresholdRequest
+  const saved = await action(() => request(card.value, `${modulePath(deviceId, moduleId)}/flavor`,
+    { method: 'PUT', body: { flavorId: assignmentFlavor.value } }))
+  if (saved && version === thresholdRequest) moduleEditor.value = ''
 }
 function editDevice(device, initialTab = 'details') {
   resetDevice()
   error.value = ''
-  Object.assign(deviceForm, { id: device.deviceId, deviceId: device.deviceId, name: device.name })
+  Object.assign(deviceForm, { id: device.deviceId, deviceId: device.deviceId, name: device.name, deviceKey: '' })
   thresholdDevice.value = device.deviceId
   deviceTab.value = initialTab
   showDeviceForm.value = true
 }
 async function saveDevice() {
   const activeVersion = thresholdRequest
-  const body = deviceForm.id ? { name: deviceForm.name } : { deviceId: deviceForm.deviceId, name: deviceForm.name }
+  const body = deviceForm.id
+    ? { name: deviceForm.name, ...(deviceForm.deviceKey ? { deviceKey: deviceForm.deviceKey } : {}) }
+    : { deviceId: deviceForm.deviceId, name: deviceForm.name, deviceKey: deviceForm.deviceKey }
   const saved = await action(() => request(card.value, deviceForm.id ? devicePath(deviceForm.id) : '/devices',
     { method: deviceForm.id ? 'PUT' : 'POST', body }))
   if (saved && activeVersion === thresholdRequest) resetDevice()
@@ -367,6 +442,7 @@ async function editThresholds(moduleId) {
   const deviceId = thresholdDevice.value
   const currentRequest = ++thresholdRequest
   thresholdModule.value = ''
+  moduleEditor.value = ''
   thresholdLoading.value = true
   try {
     const result = await request(card.value, moduleThresholdPath(deviceId, moduleId))
@@ -519,7 +595,7 @@ onUnmounted(() => {
         </Card>
       </div>
 
-      <Message v-if="error && !showUserForm && !showDeviceForm && !budgetUser" severity="error" :closable="false" class="feedback" role="alert">{{ error }}</Message>
+      <Message v-if="error && !showUserForm && !showDeviceForm && !showFlavorForm && !budgetUser" severity="error" :closable="false" class="feedback" role="alert">{{ error }}</Message>
       <Message v-if="mqttError" severity="error" :closable="false" class="feedback" role="alert">{{ mqttError }}</Message>
 
       <Tabs v-model:value="tab">
@@ -561,6 +637,16 @@ onUnmounted(() => {
                         <Button label="Delete" text size="small" severity="danger" :aria-label="`Delete ${device.name}`" @click="deleteDevice(device)" />
                       </div>
                     </div>
+                  </div>
+                </template>
+              </Card>
+              <Card class="content-card">
+                <template #content>
+                  <div class="card-heading"><h3>Flavors</h3><Button label="Add flavor" icon="pi pi-plus" size="small" outlined @click="resetFlavor(); error = ''; showFlavorForm = true" /></div>
+                  <p v-if="!flavors.length" class="empty-text">No flavors found.</p>
+                  <div v-for="flavor in flavors" :key="flavor.flavorId" class="list-item">
+                    <div class="item-copy"><strong>{{ flavor.name }}</strong><p>{{ flavor.flavorId }}</p><div class="item-tags"><Tag :value="flavor.isActive ? 'Active' : 'Disabled'" :severity="flavor.isActive ? 'success' : 'warn'" /></div></div>
+                    <div class="item-actions"><Button label="Edit" text size="small" severity="secondary" :aria-label="`Edit flavor ${flavor.name}`" @click="editFlavor(flavor)" /></div>
                   </div>
                 </template>
               </Card>
@@ -770,6 +856,19 @@ onUnmounted(() => {
       </form>
     </Dialog>
 
+    <Dialog v-model:visible="showFlavorForm" modal :draggable="false" class="edit-dialog"
+      :header="flavorForm.id ? 'Edit flavor' : 'Add flavor'" @hide="resetFlavor">
+      <Message v-if="error" severity="error" :closable="false" class="feedback" role="alert">{{ error }}</Message>
+      <form @submit.prevent="saveFlavor">
+        <div class="form-grid">
+          <div class="field"><label for="flavor-id">Flavor ID</label><InputText id="flavor-id" v-model="flavorForm.flavorId" :disabled="!!flavorForm.id" required /></div>
+          <div class="field"><label for="flavor-name">Name</label><InputText id="flavor-name" v-model="flavorForm.name" required /></div>
+        </div>
+        <div v-if="flavorForm.id" class="checkboxes"><div class="check"><Checkbox v-model="flavorForm.isActive" input-id="flavor-active" binary /><label for="flavor-active">Active</label></div></div>
+        <div class="actions"><Button type="submit" label="Save" size="small" /><Button type="button" label="Cancel" severity="secondary" text size="small" @click="resetFlavor" /></div>
+      </form>
+    </Dialog>
+
     <Dialog v-model:visible="showDeviceForm" modal :draggable="false" class="edit-dialog"
       :header="deviceForm.id ? 'Edit device' : 'Add device'" @hide="resetDevice">
       <Message v-if="error" severity="error" :closable="false" class="feedback" role="alert">{{ error }}</Message>
@@ -784,19 +883,45 @@ onUnmounted(() => {
               <div class="form-grid">
                 <div class="field"><label for="device-id">Device ID</label><InputText id="device-id" v-model="deviceForm.deviceId" placeholder="e.g. dispenser-01" :disabled="!!deviceForm.id" required /></div>
                 <div class="field"><label for="device-name">Name</label><InputText id="device-name" v-model="deviceForm.name" placeholder="Device name" required /></div>
+                <div class="field"><label for="device-key">{{ deviceForm.id ? 'Rotate machine key (optional)' : 'Machine key' }}</label><InputText id="device-key" v-model="deviceForm.deviceKey" type="password" minlength="32" maxlength="256" :required="!deviceForm.id" autocomplete="new-password" /></div>
               </div>
+              <p class="dialog-note">Use a 32-256 character key. Save it in the machine configuration; it is not shown again.</p>
               <p v-if="!deviceForm.id" class="dialog-note">Create the device before configuring its registered modules.</p>
               <div class="actions"><Button type="submit" label="Save" size="small" /><Button type="button" label="Cancel" severity="secondary" text size="small" @click="resetDevice" /></div>
             </form>
           </TabPanel>
           <TabPanel value="modules">
             <div class="module-settings">
+              <Button label="Add module" icon="pi pi-plus" size="small" outlined :disabled="!selectedSnapshot" @click="addModule" />
               <p v-if="!selectedSnapshot">Device data is unavailable. Refresh and try again.</p>
               <p v-else-if="!selectedSnapshot.modules.length">No modules registered for this device.</p>
               <div v-for="module in selectedSnapshot?.modules || []" :key="module.moduleId" class="module-setting-row">
                 <span>{{ module.moduleId }} <small>({{ module.flavorId }})</small></span>
-                <Button label="Configure" text size="small" :aria-label="`Configure ${module.moduleId}`" :disabled="thresholdLoading" @click="editThresholds(module.moduleId)" />
+                <div class="item-actions">
+                  <Button label="Assign flavor" text size="small" :aria-label="`Assign flavor to ${module.moduleId}`" @click="assignFlavor(module)" />
+                  <Button label="Configure" text size="small" :aria-label="`Configure ${module.moduleId}`" :disabled="thresholdLoading" @click="editThresholds(module.moduleId)" />
+                </div>
               </div>
+              <form v-if="moduleEditor === 'create'" class="editor" @submit.prevent="saveModule">
+                <h4>Add module</h4>
+                <div class="form-grid">
+                  <div class="field"><label for="module-id">Module ID</label><InputText id="module-id" v-model="moduleForm.moduleId" required /></div>
+                  <div class="field"><label for="module-flavor">Flavor</label><select id="module-flavor" v-model="moduleForm.flavorId" required><option value="" disabled>Select a flavor</option><option v-for="flavor in flavors.filter(f => f.isActive)" :key="flavor.flavorId" :value="flavor.flavorId">{{ flavor.name }} ({{ flavor.flavorId }})</option></select></div>
+                  <div class="field"><label for="module-weight">Unit weight (g, greater than 0)</label><InputText id="module-weight" v-model.number="moduleForm.unitWeight" type="number" min="0" step="any" required /></div>
+                  <div class="field"><label for="module-low">Low-stock threshold (capsules)</label><InputText id="module-low" v-model.number="moduleForm.lowStockThreshold" type="number" min="0" step="1" required /></div>
+                  <div class="field"><label for="module-tolerance">Sensor tolerance (g)</label><InputText id="module-tolerance" v-model.number="moduleForm.sensorTolerance" type="number" min="0" step="any" required /></div>
+                  <div class="field"><label for="module-interval">Verification interval (seconds)</label><InputText id="module-interval" v-model.number="moduleForm.verificationIntervalSeconds" type="number" min="1" step="1" required /></div>
+                  <div class="field"><label for="module-retries">Retry limit</label><InputText id="module-retries" v-model.number="moduleForm.retryLimit" type="number" min="0" step="1" required /></div>
+                </div>
+                <p v-if="!flavors.some(f => f.isActive)" class="dialog-note">Create an active flavor first.</p>
+                <div class="actions"><Button type="submit" label="Create module" size="small" /><Button type="button" label="Cancel" severity="secondary" text size="small" @click="moduleEditor = ''" /></div>
+              </form>
+              <form v-if="moduleEditor === 'assign'" class="editor" @submit.prevent="saveAssignment">
+                <h4>Assign flavor to {{ assignmentModule }}</h4>
+                <div class="field"><label for="assignment-flavor">Flavor</label><select id="assignment-flavor" v-model="assignmentFlavor" required><option value="" disabled>Select a flavor</option><option v-for="flavor in flavors.filter(f => f.isActive)" :key="flavor.flavorId" :value="flavor.flavorId">{{ flavor.name }} ({{ flavor.flavorId }})</option></select></div>
+                <p class="dialog-note">Stock becomes uncertain until a new reading arrives.</p>
+                <div class="actions"><Button type="submit" label="Save assignment" size="small" /><Button type="button" label="Cancel" severity="secondary" text size="small" @click="moduleEditor = ''" /></div>
+              </form>
               <p v-if="thresholdLoading">Loading settings...</p>
               <form v-if="thresholdModule" class="editor" @submit.prevent="saveThresholds">
                 <h4>Configure {{ thresholdModule }}</h4>

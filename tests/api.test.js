@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ApiError, authenticateAdmin, devicePath, moduleThresholdPath, request } from '../src/api.js'
+import { ApiError, authenticateAdmin, devicePath, flavorPath, modulePath, moduleThresholdPath, request } from '../src/api.js'
 
 test('encodes device IDs and sends authenticated JSON', async () => {
   const original = globalThis.fetch
@@ -50,6 +50,8 @@ test('sign-in checks an administrator-only endpoint', async () => {
 })
 
 test('encodes both device and module IDs in threshold URLs', () => {
+  assert.equal(flavorPath('a/b'), '/flavors/a%2Fb')
+  assert.equal(modulePath('device/1', 'module #1'), '/devices/device%2F1/modules/module%20%231')
   assert.equal(moduleThresholdPath('device/1', 'module #1'),
     '/devices/device%2F1/modules/module%20%231/thresholds')
 })

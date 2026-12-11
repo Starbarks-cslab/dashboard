@@ -14,9 +14,14 @@ MQTT messages trigger a refresh.
 4. Sign in with an administrator card identifier. With the server's demo
    bootstrap enabled, its example credential is `DEMO-ADMIN-CARD`.
 
-In Administration, user, budget and device forms open in dialogs. Use a device's
+In Administration, user, budget, flavor and device forms open in dialogs. Create
+and edit flavors independently, including their active status. Use a device's
 **Modules** action or the **Modules** tab in its edit dialog to configure its
-registered modules. Low-stock threshold and sensor tolerance offer sliders and
+registered modules, create a module with an active flavor, or assign another
+active flavor. Changing a module's flavor marks its stock uncertain until a
+new reading arrives.
+Flavors cannot be disabled while assigned modules have stock or uncertain
+inventory. Module IDs must be unique across devices. Low-stock threshold and sensor tolerance offer sliders and
 presets as well as exact numeric entry; verification interval is entered in
 seconds. Module settings are saved separately from device details. Create a
 device before configuring its modules. Sign-out clears the identifier and
